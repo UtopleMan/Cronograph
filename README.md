@@ -75,6 +75,34 @@ public class MyService : IScheduledService
 }
 ```
 
+## Replacing and removing jobs
+
+Adding a job under a name that exists replaces its action, cron and time zone. While the cron and time zone stay
+the same, the job keeps its stored next fire time, so a time missed while the app was down fires once at startup.
+`RemoveJob(name)` removes a job for good.
+
+## Time
+
+Cronograph runs on the registered `TimeProvider` (`TimeProvider.System` unless you register another), so tests can
+drive it with `FakeTimeProvider`.
+
+## Postgres
+
+```
+PM> Install-Package Cronograph.Postgres
+```
+
+```csharp
+using Cronograph.Postgres;
+
+builder.Services.AddCronograph(builder.Configuration);
+builder.Services.AddCronographPostgres(connectionString); // or an NpgsqlDataSource
+```
+
+The store creates its own `cronograph` schema on first use, keeps each job with its next and last fire times and no
+run history. A job added with `isSingleton: true` takes a Postgres advisory lock while it fires, so it fires on one
+host only when several share the database.
+
 ## UserInterface
 
 Crongraph has a simple user interface to visualize the jobs currently registred on the system. Add the following NuGET package:

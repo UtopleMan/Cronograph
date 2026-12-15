@@ -35,6 +35,5 @@
 		</ItemGroup>
 		<ItemGroup>
 		  <PackageReference Include="Cronos" Version="0.10.0" />
-		  <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.0" />
 		</ItemGroup>
 </Project>

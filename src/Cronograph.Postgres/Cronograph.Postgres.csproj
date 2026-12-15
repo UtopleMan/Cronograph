@@ -1,0 +1,45 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+
+    <Title>Cronograph.Postgres</Title>
+    <VersionSuffix>$(VersionSuffix)</VersionSuffix>
+    <PackageId>Cronograph.Postgres</PackageId>
+    <PackageVersion>1.0.9999</PackageVersion>
+    <Version>1.0.9999</Version>
+    <FileVersion>1.0.9999</FileVersion>
+    <Authors>Peter Andersen</Authors>
+    <GeneratePackageOnBuild>True</GeneratePackageOnBuild>
+    <PackageProjectUrl>https://github.com/UtopleMan/Cronograph</PackageProjectUrl>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageOutputPath>./source/workspace/packages</PackageOutputPath>
+    <PackageTags>Batch, HangFire, Job, CronTab, Cron, Postgres</PackageTags>
+    <RepositoryUrl>https://github.com/UtopleMan/Cronograph</RepositoryUrl>
+    <RepositoryType>GIT</RepositoryType>
+    <NeutralLanguage>en-US</NeutralLanguage>
+    <Description>Postgres store for Cronograph: keeps jobs and their next and last fire times in a cronograph schema it creates itself, keeps no run history, and fires each job on one host only with an advisory lock.</Description>
+    <Copyright>Copyright 2026</Copyright>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Remove="source\**" />
+    <EmbeddedResource Remove="source\**" />
+    <None Remove="source\**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Npgsql" Version="10.0.3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Cronograph.Shared\Cronograph.Shared.csproj" />
+  </ItemGroup>
+</Project>

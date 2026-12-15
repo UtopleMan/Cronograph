@@ -20,5 +20,6 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../Cronograph/Cronograph.csproj" />
+    <ProjectReference Include="../../Cronograph.Postgres/Cronograph.Postgres.csproj" />
   </ItemGroup>
 </Project>
