@@ -31,25 +31,25 @@ public static class Extensions
 
         endpointBuilder.MapGet(subPath + "/jobs", async (ICronographStore store, CancellationToken cancellationToken) => await store.GetJobs(cancellationToken));
         endpointBuilder.MapGet(subPath + "/logs/{jobName}", async (string jobName, ICronographStore store, CancellationToken cancellationToken) => await store.GetLog(jobName, cancellationToken: cancellationToken));
-        endpointBuilder.MapPost(subPath + "/jobs/execute", async (HttpRequest request, IDateTime dateTime, ICronographStore store, CancellationToken cancellationToken) =>
+        endpointBuilder.MapPost(subPath + "/jobs/execute", async (HttpRequest request, TimeProvider timeProvider, ICronographStore store, CancellationToken cancellationToken) =>
         {
             var jobName = await request.ReadFromJsonAsync<JobName>();
             if (jobName == null || jobName.Name == null)
                 return;
             var job = await store.GetJob(jobName.Name, cancellationToken);
-            job = job with { State = JobStates.Waiting, NextJobRunTime = dateTime.UtcNow };
+            job = job with { State = JobStates.Waiting, NextJobRunTime = timeProvider.GetUtcNow() };
             await store.UpsertJob(job, cancellationToken);
         });
-        endpointBuilder.MapPost(subPath + "/jobs/start", async (HttpRequest request, IDateTime dateTime, ICronographStore store, CancellationToken cancellationToken) =>
+        endpointBuilder.MapPost(subPath + "/jobs/start", async (HttpRequest request, TimeProvider timeProvider, ICronographStore store, CancellationToken cancellationToken) =>
         {
             var jobName = await request.ReadFromJsonAsync<JobName>();
             if (jobName == null || jobName.Name == null)
                 return;
             var job = await store.GetJob(jobName.Name, cancellationToken);
-            job = job with { State = JobStates.Waiting, NextJobRunTime = job.CronString.ToCron().GetNextOccurrence(dateTime.UtcNow, TimeZoneInfo.Utc) ?? DateTimeOffset.MinValue };
+            job = job with { State = JobStates.Waiting, NextJobRunTime = job.CronString.ToCron().GetNextOccurrence(timeProvider.GetUtcNow(), TimeZoneInfo.Utc) ?? DateTimeOffset.MinValue };
             await store.UpsertJob(job, cancellationToken);
         });
-        endpointBuilder.MapPost(subPath + "/jobs/stop", async (HttpRequest request, IDateTime dateTime, ICronographStore store, CancellationToken cancellationToken) =>
+        endpointBuilder.MapPost(subPath + "/jobs/stop", async (HttpRequest request, TimeProvider timeProvider, ICronographStore store, CancellationToken cancellationToken) =>
         {
             var jobName = await request.ReadFromJsonAsync<JobName>();
             if (jobName == null || jobName.Name == null)

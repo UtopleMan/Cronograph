@@ -1,4 +1,5 @@
 ﻿using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Configuration;
 using Cronograph.Shared;
 using Microsoft.Extensions.Options;
@@ -10,9 +11,10 @@ public static class Extensions
 {
     public static IServiceCollection AddCronograph(this IServiceCollection services, IConfiguration configuration, CronographSettings? settings = default, Func<IConfiguration, ICronographStore>? storeFactory = null)
     {
-        services.AddSingleton<IDateTime, DateTimeService>();
-        services.AddSingleton<ICronograph, Cronograph>();
-        services.AddSingleton(services);
+        services.TryAddSingleton(TimeProvider.System);
+        services.AddSingleton<Cronograph>();
+        services.AddSingleton<ICronograph>(provider => provider.GetRequiredService<Cronograph>());
+        services.AddHostedService(provider => provider.GetRequiredService<Cronograph>());
         services.AddOptions();
         if (settings == null)
         {
@@ -22,13 +24,11 @@ public static class Extensions
             };
         }
         services.AddSingleton(Options.Create(settings));
-        services.AddHostedService<Cronograph>();
         if (storeFactory != null)
             services.AddSingleton(_ => storeFactory(configuration));
         else
-            services.AddSingleton<ICronographStore, InMemCronographStore>();
+            services.TryAddSingleton<ICronographStore, InMemCronographStore>();
         services.AddSingleton<CronographMemoryCache>();
-        services.AddSingleton<IDateTime, DateTimeService>();
         return services;
     }
 }

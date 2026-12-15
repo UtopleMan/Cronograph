@@ -8,80 +8,115 @@ using Microsoft.Extensions.Options;
 namespace Cronograph;
 public class Cronograph : BackgroundService, ICronograph
 {
-    private readonly IDateTime dateTime;
+    static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(1);
+    private readonly TimeProvider timeProvider;
     private readonly ICronographStore store;
     private readonly ILogger<Cronograph> logger;
     private readonly CronographMemoryCache cache;
     private readonly IOptions<CronographSettings> settings;
-    private readonly ServiceProvider provider;
+    private readonly IServiceProvider provider;
     List<JobTask> runningTasks = [];
+    // Serialises this instance's reads and writes of a job's stored row, so a firing and an upsert never undo each other.
+    readonly SemaphoreSlim gate = new(1, 1);
 
-    public Cronograph(IDateTime dateTime, ICronographStore store, IServiceCollection services, ILogger<Cronograph> logger, 
+    public Cronograph(TimeProvider timeProvider, ICronographStore store, IServiceProvider provider, ILogger<Cronograph> logger,
         CronographMemoryCache cache, IOptions<CronographSettings> settings)
     {
-        this.dateTime = dateTime;
+        this.timeProvider = timeProvider;
         this.store = store;
         this.logger = logger;
         this.cache = cache;
-        provider = services.BuildServiceProvider();
+        this.provider = provider;
         this.settings = settings;
     }
+    DateTimeOffset UtcNow => timeProvider.GetUtcNow();
     public async Task AddJob(string name, Func<ILogger, CancellationToken, Task> call, string cron, TimeZoneInfo? timeZone = default, 
         bool isSingleton = false, CancellationToken cancellationToken = default)
     {
-        var cronExpression = cron.ToCron();
-        var jobFunction = CreateJobFunction(name, call, cronExpression);
-        cache.UpsertJobFunction(jobFunction);
-
-        var job = CreateJob(name, "job()", cron, timeZone, isSingleton);
-        await store.UpsertJob(job with { NextJobRunTime = GetNextOccurrence(job) }, cancellationToken);
+        var jobFunction = CreateJobFunction(name, call, cron.ToCron());
+        await Upsert(CreateJob(name, "job()", cron, timeZone, isSingleton), jobFunction, cancellationToken);
     }
     public async Task AddJob(string name, Func<ILogger, CancellationToken, Task> call, TimeSpan timeSpan, TimeZoneInfo? timeZone = null, 
         bool isSingleton = false, CancellationToken cancellationToken = default)
     {
         var jobFunction = CreateJobFunction(name, call, timeSpan);
-        cache.UpsertJobFunction(jobFunction);
-
-        var job = CreateJob(name, "job()", timeSpan, timeZone, isSingleton);
-        await store.UpsertJob(job with { NextJobRunTime = GetNextOccurrence(job) }, cancellationToken);
+        await Upsert(CreateJob(name, "job()", timeSpan, timeZone, isSingleton), jobFunction, cancellationToken);
     }
     public async Task AddOneShot(string name, Func<ILogger, CancellationToken, Task> call, string cron, TimeZoneInfo? timeZone = default, 
         bool isSingleton = false, CancellationToken cancellationToken = default)
     {
-        var cronExpression = cron.ToCron();
-        var jobFunction = CreateJobFunction(name, call, cronExpression);
-        cache.UpsertJobFunction(jobFunction);
-        var job = CreateJob(name, "oneshot()", cron, timeZone, isSingleton);
-        await store.UpsertJob(job with { OneShot = true, NextJobRunTime = GetNextOccurrence(job) }, cancellationToken);
+        var jobFunction = CreateJobFunction(name, call, cron.ToCron());
+        await Upsert(CreateJob(name, "oneshot()", cron, timeZone, isSingleton) with { OneShot = true }, jobFunction, cancellationToken);
     }
     public async Task AddScheduledService<T>(string name, string cron, TimeZoneInfo? timeZone = default, bool isSingleton = false, 
         CancellationToken cancellationToken = default) where T : IScheduledService
     {
         var service = provider.GetRequiredService<T>();
-        var cronExpression = cron.ToCron();
-        var jobFunction = CreateJobFunction(name, (logger, cancellationToken) => service.ExecuteAsync(logger, cancellationToken), cronExpression);
-        cache.UpsertJobFunction(jobFunction);
-        var job = CreateJob(name, service.GetType().FullName, cron, timeZone, isSingleton);
-        await store.UpsertJob(job with { NextJobRunTime = GetNextOccurrence(job) }, cancellationToken);
+        var jobFunction = CreateJobFunction(name, (logger, cancellationToken) => service.ExecuteAsync(logger, cancellationToken), cron.ToCron());
+        await Upsert(CreateJob(name, service.GetType().FullName!, cron, timeZone, isSingleton), jobFunction, cancellationToken);
     }
     public async Task AddScheduledService<T>(string name, TimeSpan timeSpan, TimeZoneInfo? timeZone = default, bool isSingleton = false, 
         CancellationToken cancellationToken = default) where T : IScheduledService
     {
         var service = provider.GetRequiredService<T>();
         var jobFunction = CreateJobFunction(name, (logger, cancellationToken) => service.ExecuteAsync(logger, cancellationToken), timeSpan);
-        cache.UpsertJobFunction(jobFunction);
-        var job = CreateJob(name, service.GetType().FullName, timeSpan, timeZone, isSingleton);
-        await store.UpsertJob(job with { NextJobRunTime = GetNextOccurrence(job) }, cancellationToken);
+        await Upsert(CreateJob(name, service.GetType().FullName!, timeSpan, timeZone, isSingleton), jobFunction, cancellationToken);
+    }
+    /// <summary>
+    /// Stores the job, keeping its stored next time while its timing is unchanged, so a time missed while the app was
+    /// down still fires; a new job, or one whose timing changed, gets its next time from now. Last-run details are kept.
+    /// </summary>
+    async Task Upsert(Job job, JobFunction jobFunction, CancellationToken cancellationToken)
+    {
+        await gate.WaitAsync(cancellationToken);
+        try
+        {
+            await store.UpsertJob(await Replacing(job, cancellationToken), cancellationToken);
+            cache.UpsertJobFunction(jobFunction);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+    async Task<Job> Replacing(Job job, CancellationToken cancellationToken)
+    {
+        var stored = await store.GetJob(job.Name, cancellationToken);
+        if (stored == null)
+            return job with { NextJobRunTime = GetNextOccurrence(job) };
+        var sameTiming = stored.TimingType == job.TimingType && stored.CronString == job.CronString &&
+            stored.TimeSpan == job.TimeSpan && stored.TimeZoneId == job.TimeZoneId && stored.OneShot == job.OneShot;
+        return job with
+        {
+            NextJobRunTime = sameTiming ? stored.NextJobRunTime : GetNextOccurrence(job),
+            State = stored.State == JobStates.Stopped && sameTiming ? JobStates.Stopped : JobStates.Waiting,
+            LastJobRunState = stored.LastJobRunState,
+            LastJobRunMessage = stored.LastJobRunMessage,
+            LastJobRunTime = stored.LastJobRunTime
+        };
+    }
+    public async Task RemoveJob(string name, CancellationToken cancellationToken = default)
+    {
+        await gate.WaitAsync(cancellationToken);
+        try
+        {
+            cache.RemoveJobFunction(name);
+            await store.RemoveJob(name, cancellationToken);
+        }
+        finally
+        {
+            gate.Release();
+        }
     }
     private DateTimeOffset GetNextOccurrence(Job job)
     {
         if (job.TimingType == TimingTypes.Cron)
         {
             var timeZoneInfo = TimeZoneInfo.FindSystemTimeZoneById(job.TimeZoneId);
-            return job.CronString.ToCron().GetNextOccurrence(dateTime.UtcNow, timeZoneInfo) ?? DateTimeOffset.MinValue;
+            return job.CronString.ToCron().GetNextOccurrence(UtcNow, timeZoneInfo) ?? DateTimeOffset.MinValue;
         }
         else
-            return dateTime.UtcNow.Add(job.TimeSpan);
+            return UtcNow.Add(job.TimeSpan);
     }
     Job CreateJob(string name, string className, string cron, TimeZoneInfo? timeZone, bool isSingleton)
     {
@@ -116,7 +151,7 @@ public class Cronograph : BackgroundService, ICronograph
                 var jobs = await GetJobsReadyToRun(stoppingToken);
                 if (jobs == null || !jobs.Any())
                 {
-                    await Task.Delay(1000, stoppingToken);
+                    await Task.Delay(PollInterval, timeProvider, stoppingToken);
                     continue;
                 }
                 logger.LogTrace("Job(s) that are ready to run are [{jobs}]", GetJobs(jobs));
@@ -124,15 +159,11 @@ public class Cronograph : BackgroundService, ICronograph
                 if (stoppingToken.IsCancellationRequested)
                     return;
                 foreach (var job in jobs)
-                {
-                    var foundJob = await store.GetJob(job.Name, stoppingToken);
-                    if (foundJob.State != JobStates.Stopped)
-                        await ExecuteJob(foundJob, cancellationTokenSource.Token);
-                }
+                    await ExecuteJob(job, cancellationTokenSource.Token);
                 
                 var allJobs = await store.GetJobs(stoppingToken);
                 logger.LogTrace("Current job states are [{allJobs}]", GetJobsAndState(allJobs));
-                await Task.Delay(1000, stoppingToken);
+                await Task.Delay(PollInterval, timeProvider, stoppingToken);
             }
             catch (TaskCanceledException exception)
             {
@@ -193,19 +224,14 @@ public class Cronograph : BackgroundService, ICronograph
         }
         logger.LogTrace("Job {name} locked", job.Name);
 
-
-        job = job with { State = JobStates.Running };
-
-        if (job.OneShot)
-            job = job with { NextJobRunTime = DateTimeOffset.MinValue };
-        else
+        var started = await Start(job.Name, stoppingToken);
+        if (started == null)
         {
-            var now = dateTime.UtcNow;
-            var next = GetNextOccurrence(job);
-            job = job with { NextJobRunTime = next };
-            logger.LogTrace("{now} {next} {diff}", now, next, next - now);
+            await jobLock.Unlock(job);
+            logger.LogTrace("Job {name} no longer due", job.Name);
+            return;
         }
-        await store.UpsertJob(job, stoppingToken);
+        job = started;
 #pragma warning disable CS4014
         var task = Task.Run(
             async () =>
@@ -225,6 +251,36 @@ public class Cronograph : BackgroundService, ICronograph
 #pragma warning restore CS4014
         logger.LogInformation("Started job [{job}]", job.Name);
     }
+    /// <summary>
+    /// Marks the job running and moves its next time on, reading it afresh after the lock is taken: another host may
+    /// have fired it, or it may have been replaced or removed, since it was found due. Null when it is no longer due.
+    /// </summary>
+    async Task<Job?> Start(string name, CancellationToken cancellationToken)
+    {
+        await gate.WaitAsync(cancellationToken);
+        try
+        {
+            var job = await store.GetJob(name, cancellationToken);
+            if (job == null || !IsDue(job))
+                return null;
+            job = job with
+            {
+                State = JobStates.Running,
+                NextJobRunTime = job.OneShot ? DateTimeOffset.MinValue : GetNextOccurrence(job)
+            };
+            await store.UpsertJob(job, cancellationToken);
+            return job;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+    bool IsDue(Job job) =>
+        cache.GetJobFunction(job.Name) != null &&
+        (job.State == JobStates.Finished || job.State == JobStates.Waiting) &&
+        job.NextJobRunTime != DateTimeOffset.MinValue &&
+        job.NextJobRunTime <= UtcNow;
     private void AddRunningTask(Job job, Task task)
     {
         runningTasks.Add(new JobTask(job, task));
@@ -240,24 +296,20 @@ public class Cronograph : BackgroundService, ICronograph
 
     async Task RunAction(Job job, CancellationToken stoppingToken)
     {
-        var start = dateTime.UtcNow;
+        var start = UtcNow;
         var run = new JobRun(GetId(), job.Name, JobRunStates.Running, start);
         await store.UpsertJobRun(run, stoppingToken);
 
         var jobFunction = cache.GetJobFunction(job.Name);
+        if (jobFunction == null)
+            return;
         try
         {
             var logger = store.GetLogger(run);
 
             await jobFunction.Action(logger, stoppingToken);
-            var end = dateTime.UtcNow;
-            if (job.OneShot == true)
-                job = job with { State = JobStates.Stopped };
-            else
-                job = job with { State = JobStates.Finished };
-
-            job = job with { LastJobRunState = JobRunStates.Success, LastJobRunMessage = "", LastJobRunTime = end };
-            await store.UpsertJob(job, stoppingToken);
+            var end = UtcNow;
+            await Finish(job.Name, JobRunStates.Success, "", end, stoppingToken);
 
             run = run with { State = JobRunStates.Success, End = end };
             await store.UpsertJobRun(run, stoppingToken);
@@ -267,17 +319,33 @@ public class Cronograph : BackgroundService, ICronograph
             var errorMessage = $"Error caught in job [{job.Name}] - {exception.Message}";
             logger.LogError(exception, errorMessage);
 
-            var end = dateTime.UtcNow;
+            var end = UtcNow;
             run = run with { State = JobRunStates.Failed, End = end, ErrorMessage = errorMessage, ExceptionDetails = exception.ToString() };
             await store.UpsertJobRun(run, stoppingToken);
 
-            if (job.OneShot == true)
-                job = job with { State = JobStates.Stopped };
-            else
-                job = job with { State = JobStates.Finished };
-
-            job = job with { LastJobRunState = JobRunStates.Failed, LastJobRunMessage = errorMessage, LastJobRunTime = end };
-            await store.UpsertJob(job, stoppingToken);
+            await Finish(job.Name, JobRunStates.Failed, errorMessage, end, stoppingToken);
+        }
+    }
+    /// <summary>Records how a run ended on the job as stored now, so a replacement made while it ran is kept and a removed job stays removed.</summary>
+    async Task Finish(string name, JobRunStates state, string message, DateTimeOffset end, CancellationToken cancellationToken)
+    {
+        await gate.WaitAsync(CancellationToken.None);
+        try
+        {
+            var job = await store.GetJob(name, CancellationToken.None);
+            if (job == null || cache.GetJobFunction(name) == null)
+                return;
+            await store.UpsertJob(job with
+            {
+                State = job.OneShot ? JobStates.Stopped : job.State == JobStates.Running ? JobStates.Finished : job.State,
+                LastJobRunState = state,
+                LastJobRunMessage = message,
+                LastJobRunTime = end
+            }, CancellationToken.None);
+        }
+        finally
+        {
+            gate.Release();
         }
     }
     string GetId()
@@ -287,11 +355,6 @@ public class Cronograph : BackgroundService, ICronograph
     async Task<IEnumerable<Job>> GetJobsReadyToRun(CancellationToken cancellationToken)
     {
         var jobs = await store.GetJobs(cancellationToken);
-        var result = jobs.Where(x =>
-            (x.State == JobStates.Finished || x.State == JobStates.Waiting) &&
-            x.NextJobRunTime != DateTimeOffset.MinValue &&
-            x.NextJobRunTime <= dateTime.UtcNow)
-            .ToList();
-        return result;
+        return jobs.Where(IsDue).ToList();
     }
 }

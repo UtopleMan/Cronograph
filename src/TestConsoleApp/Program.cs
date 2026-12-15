@@ -12,7 +12,7 @@ builder.Services.AddCronograph(builder.Configuration, storeFactory: c =>
         var mongoUrl = new MongoUrl("mongodb://localhost:27017");
         var mongoClientSettings = MongoClientSettings.FromUrl(mongoUrl);
         var mongoClient = new MongoClient(mongoClientSettings);
-        return new MongoDbStore(mongoClient, new DateTimeService(), 30);
+        return new MongoDbStore(mongoClient, TimeProvider.System, 30);
     });
 
 builder.Services.AddSingleton<MySingletonService>();

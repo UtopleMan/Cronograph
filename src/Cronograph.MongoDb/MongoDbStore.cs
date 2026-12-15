@@ -12,16 +12,13 @@ public class MongoDbStore : ICronographStore
     private readonly string JobCollectionName = "jobs";
     private readonly string JobRunCollectionName = "job_runs";
     private readonly IMongoClient mongoClient;
-    private readonly IDateTime dateTime;
+    private readonly TimeProvider timeProvider;
     private readonly double jobTimeoutMinutes;
 
-    public MongoDbStore(IMongoClient mongoClient, IDateTime? dateTime = default, double jobTimeoutMinutes = 30)
+    public MongoDbStore(IMongoClient mongoClient, TimeProvider? timeProvider = default, double jobTimeoutMinutes = 30)
     {
         this.mongoClient = mongoClient;
-        if (dateTime == default)
-            this.dateTime = new DateTimeService();
-        else
-            this.dateTime = dateTime;
+        this.timeProvider = timeProvider ?? TimeProvider.System;
 
         this.jobTimeoutMinutes = jobTimeoutMinutes;
     }
@@ -54,7 +51,7 @@ public class MongoDbStore : ICronographStore
 
     public ICronographLock GetLock()
     {
-        return new MongoDbLock(mongoClient, DatabaseName, jobTimeoutMinutes, dateTime);
+        return new MongoDbLock(mongoClient, DatabaseName, jobTimeoutMinutes, timeProvider);
     }
 
     public Task<IEnumerable<LogLine>> GetLog(string jobRunId, int skip = 0, int take = 100, CancellationToken cancellationToken = default)
@@ -73,6 +70,13 @@ public class MongoDbStore : ICronographStore
         var collection = db.GetCollection<JobContainer>(JobCollectionName);
         var update = Builders<JobContainer>.Update.Set(nameof(JobContainer.Job), job);
         await collection.UpdateOneAsync(filter => filter.Job.Name == job.Name, update, new UpdateOptions { IsUpsert = true });
+    }
+
+    public async Task RemoveJob(string jobName, CancellationToken cancellationToken)
+    {
+        var db = mongoClient.GetDatabase(DatabaseName);
+        var collection = db.GetCollection<JobContainer>(JobCollectionName);
+        await collection.DeleteOneAsync(filter => filter.Job.Name == jobName, cancellationToken);
     }
 
     public async Task UpsertJobRun(JobRun jobRun, CancellationToken cancellationToken)

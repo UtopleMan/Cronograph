@@ -10,6 +10,7 @@ public interface ICronographStore
     Task<IEnumerable<LogLine>> GetLog(string jobRunId, int skip = 0, int take = 100, CancellationToken cancellationToken = default);
     Task<Job?> GetJob(string jobName, CancellationToken cancellationToken);
     Task<IEnumerable<Job>> GetJobs(CancellationToken cancellationToken);
+    Task RemoveJob(string jobName, CancellationToken cancellationToken);
     Task<IEnumerable<JobRun>> GetJobRuns(Job job, CancellationToken cancellationToken);
     ICronographLock GetLock();
     ILogger GetLogger(JobRun jobRun);

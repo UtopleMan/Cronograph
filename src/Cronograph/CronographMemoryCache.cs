@@ -9,14 +9,18 @@ public class CronographMemoryCache
     private readonly Dictionary<string, JobFunction> jobFunctions = new();
     public void UpsertJobFunction(JobFunction jobFunction)
     {
-        if (jobFunctions.ContainsKey(jobFunction.JobName))
+        lock (jobFunctions)
             jobFunctions[jobFunction.JobName] = jobFunction;
-        else
-            jobFunctions.Add(jobFunction.JobName, jobFunction);
     }
-    public JobFunction GetJobFunction(string name)
+    public JobFunction? GetJobFunction(string name)
     {
-        return jobFunctions[name];
+        lock (jobFunctions)
+            return jobFunctions.GetValueOrDefault(name);
+    }
+    public void RemoveJobFunction(string name)
+    {
+        lock (jobFunctions)
+            jobFunctions.Remove(name);
     }
 }
 public record JobFunction(string JobName, Func<ILogger, CancellationToken, Task> Action, TimingTypes TimingType, CronExpression? CronExpression, TimeSpan? TimeSpan);

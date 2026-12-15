@@ -4,7 +4,7 @@ using MongoDB.Driver;
 
 namespace Cronograph.MongoDb;
 
-public class MongoDbLock(IMongoClient mongoClient, string databaseName, double lockTimeoutMinutes, IDateTime dateTime) : ICronographLock
+public class MongoDbLock(IMongoClient mongoClient, string databaseName, double lockTimeoutMinutes, TimeProvider timeProvider) : ICronographLock
 {
     private readonly string CollectionName = "locks";
     public async Task Initialize(CancellationToken cancellationToken)
@@ -23,13 +23,13 @@ public class MongoDbLock(IMongoClient mongoClient, string databaseName, double l
         var updateDefinition = Builders<Lock>.Update
             .Set(nameof(Lock.JobName), job.Name)
             .Set(nameof(Lock.LockId), lockId)
-            .Set(nameof(Lock.LockTime), dateTime.EpochUtcNow);
+            .Set(nameof(Lock.LockTime), timeProvider.GetUtcNow().ToEpoch());
 
         try
         {
             await inboxLockCollection.UpdateOneAsync(
                 filter => (filter.JobName == job.Name && filter.LockId == ObjectId.Empty) ||
-                (filter.JobName == job.Name && filter.LockTime < dateTime.UtcNow.AddMinutes(-lockTimeoutMinutes).ToEpoch()),
+                (filter.JobName == job.Name && filter.LockTime < timeProvider.GetUtcNow().AddMinutes(-lockTimeoutMinutes).ToEpoch()),
                 updateDefinition, new UpdateOptions { IsUpsert = true }, cancellationToken);
         }
         catch (MongoWriteException exception)

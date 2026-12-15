@@ -5,7 +5,7 @@ using System.Collections.Concurrent;
 
 namespace Cronograph;
 
-internal class InMemCronographStore(IOptions<CronographSettings> settings, IDateTime dateTime) : ICronographStore
+internal class InMemCronographStore(IOptions<CronographSettings> settings, TimeProvider timeProvider) : ICronographStore
 {
     private ConcurrentDictionary<string, Job> jobs = new();
     private ConcurrentDictionary<string, JobRun> jobRuns = new();
@@ -14,6 +14,12 @@ internal class InMemCronographStore(IOptions<CronographSettings> settings, IDate
     public Task UpsertJob(Job job, CancellationToken cancellationToken)
     {
         jobs.AddOrUpdate(job.Name, job, (name, oldJob) => job);
+        return Task.CompletedTask;
+    }
+
+    public Task RemoveJob(string jobName, CancellationToken cancellationToken)
+    {
+        jobs.TryRemove(jobName, out _);
         return Task.CompletedTask;
     }
 
@@ -40,9 +46,9 @@ internal class InMemCronographStore(IOptions<CronographSettings> settings, IDate
         return Task.FromResult(jobRuns.Values.Where(x => x.JobName == job.Name));
     }
 
-    public Task<Job> GetJob(string jobName, CancellationToken cancellationToken)
+    public Task<Job?> GetJob(string jobName, CancellationToken cancellationToken)
     {
-        return Task.FromResult(jobs.Values.Single(x => x.Name == jobName));
+        return Task.FromResult(jobs.GetValueOrDefault(jobName));
     }
     public ICronographLock GetLock() 
     {
@@ -50,7 +56,7 @@ internal class InMemCronographStore(IOptions<CronographSettings> settings, IDate
     }
     public ILogger GetLogger(JobRun jobRun)
     {
-        return new InMemCronographLogger(this, dateTime, jobRun);
+        return new InMemCronographLogger(this, timeProvider, jobRun);
     }
     public Task AddLog(LogLine logLine)
     {
@@ -77,7 +83,7 @@ internal class InMemCronographStore(IOptions<CronographSettings> settings, IDate
     }
 
 }
-internal class InMemCronographLogger(ICronographStore store, IDateTime dateTime, JobRun jobRun) : ILogger
+internal class InMemCronographLogger(ICronographStore store, TimeProvider timeProvider, JobRun jobRun) : ILogger
 {
     class Scope : IDisposable
     {
@@ -89,7 +95,7 @@ internal class InMemCronographLogger(ICronographStore store, IDateTime dateTime,
     public bool IsEnabled(LogLevel logLevel) => true;
     public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
     {
-        store.AddLog(new LogLine(GlobalId.Next(), jobRun.Id, formatter(state, exception), dateTime.UtcNow));
+        store.AddLog(new LogLine(GlobalId.Next(), jobRun.Id, formatter(state, exception), timeProvider.GetUtcNow()));
     }
 }
 
