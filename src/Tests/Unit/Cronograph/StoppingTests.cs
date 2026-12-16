@@ -26,7 +26,9 @@ public class StoppingTests
             },
             "*/10 * * * * *",
             cancellationToken: TestContext.Current.CancellationToken);
-        await scheduler.Advance(TimeSpan.FromSeconds(11));
+        // The step that fires the job isn't waited on, as the job runs until the stop.
+        await scheduler.Advance(TimeSpan.FromSeconds(9));
+        scheduler.Clock.Advance(TimeSpan.FromSeconds(1));
         await running.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
 
         await scheduler.DisposeAsync();
