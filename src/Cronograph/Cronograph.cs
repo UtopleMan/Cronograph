@@ -18,6 +18,8 @@ public class Cronograph : BackgroundService, ICronograph
     List<JobTask> runningTasks = [];
     // Serialises this instance's reads and writes of a job's stored row, so a firing and an upsert never undo each other.
     readonly SemaphoreSlim gate = new(1, 1);
+    // Changes the store couldn't take when made, by job name; null removes the job. Guarded by the gate.
+    readonly Dictionary<string, Job?> pending = [];
 
     public Cronograph(TimeProvider timeProvider, ICronographStore store, IServiceProvider provider, ILogger<Cronograph> logger,
         CronographMemoryCache cache, IOptions<CronographSettings> settings)
@@ -71,8 +73,49 @@ public class Cronograph : BackgroundService, ICronograph
         await gate.WaitAsync(cancellationToken);
         try
         {
-            await store.UpsertJob(await Replacing(job, cancellationToken), cancellationToken);
             cache.UpsertJobFunction(jobFunction);
+            await Store(job.Name, job, cancellationToken);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+    /// <summary>
+    /// Stores a job, or removes it when null. A store that can't be reached keeps the change in memory, and the loop
+    /// stores it once the store is reached again, the newest change to a job winning.
+    /// </summary>
+    async Task Store(string name, Job? job, CancellationToken cancellationToken)
+    {
+        pending[name] = job;
+        try
+        {
+            await Apply(name, job, cancellationToken);
+            pending.Remove(name);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            logger.LogWarning(exception, "Job {name} can't be stored now; it is stored once the store is reached again", name);
+        }
+    }
+    async Task Apply(string name, Job? job, CancellationToken cancellationToken)
+    {
+        if (job == null)
+            await store.RemoveJob(name, cancellationToken);
+        else
+            await store.UpsertJob(await Replacing(job, cancellationToken), cancellationToken);
+    }
+    /// <summary>Stores the changes the store couldn't take when they were made; throws while it still can't.</summary>
+    async Task StorePending(CancellationToken cancellationToken)
+    {
+        await gate.WaitAsync(cancellationToken);
+        try
+        {
+            foreach (var (name, job) in pending.ToList())
+            {
+                await Apply(name, job, cancellationToken);
+                pending.Remove(name);
+            }
         }
         finally
         {
@@ -101,7 +144,7 @@ public class Cronograph : BackgroundService, ICronograph
         try
         {
             cache.RemoveJobFunction(name);
-            await store.RemoveJob(name, cancellationToken);
+            await Store(name, null, cancellationToken);
         }
         finally
         {
@@ -142,13 +185,25 @@ public class Cronograph : BackgroundService, ICronograph
     {
         CancellationTokenSource cancellationTokenSource = new();
 
-        await store.GetLock().Initialize(stoppingToken);
-
+        // A store that can't be reached as the app starts is started on a later tick, rather than ending the loop.
+        var started = false;
+        var failing = false;
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
+                if (!started)
+                {
+                    await store.GetLock().Initialize(stoppingToken);
+                    started = true;
+                }
+                await StorePending(stoppingToken);
                 var jobs = await GetJobsReadyToRun(stoppingToken);
+                if (failing)
+                {
+                    logger.LogInformation("Cronograph reaches its store again");
+                    failing = false;
+                }
                 if (jobs == null || !jobs.Any())
                 {
                     await Task.Delay(PollInterval, timeProvider, stoppingToken);
@@ -165,17 +220,35 @@ public class Cronograph : BackgroundService, ICronograph
                 logger.LogTrace("Current job states are [{allJobs}]", GetJobsAndState(allJobs));
                 await Task.Delay(PollInterval, timeProvider, stoppingToken);
             }
-            catch (TaskCanceledException exception)
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
             }
             catch (Exception exception)
             {
-                logger.LogWarning(exception, "Error caught in Cronograph.ExecuteAsync(). Continuing");
+                // Told once per outage, not every second.
+                if (!failing)
+                    logger.LogWarning(exception, "Error caught in Cronograph.ExecuteAsync(). Trying again every second");
+                else
+                    logger.LogDebug(exception, "Error caught in Cronograph.ExecuteAsync(). Trying again in a second");
+                failing = true;
+                await WaitATick(stoppingToken);
             }
         }
         logger.LogTrace("Cronograph is shutting down..");
         await StopRunningTasks(cancellationTokenSource);
         logger.LogTrace("Cronograph is done");
+    }
+
+    // A failed start or look is tried again a tick later, never at once, so a store that can't be reached isn't hammered.
+    async Task WaitATick(CancellationToken stoppingToken)
+    {
+        try
+        {
+            await Task.Delay(PollInterval, timeProvider, stoppingToken);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+        }
     }
 
     private async Task StopRunningTasks(CancellationTokenSource cancellationTokenSource)
