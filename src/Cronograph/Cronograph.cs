@@ -251,6 +251,8 @@ public class Cronograph : BackgroundService, ICronograph
         }
     }
 
+    // Jobs get until the shutdown timeout to end; one that ends cancelled or failed doesn't fail the stop. Every singleton
+    // job's lock is let go, as one cancelled before it ran never let go of its own.
     private async Task StopRunningTasks(CancellationTokenSource cancellationTokenSource)
     {
         cancellationTokenSource.Cancel();
@@ -258,9 +260,12 @@ public class Cronograph : BackgroundService, ICronograph
 
         if (runningTasks.Any())
             logger.LogInformation("Waiting for jobs to finish before shutting down..");
-        Task.WaitAll(runningTasks.Select(x => x.Task).ToArray(), settings.Value.ShutdownTimeoutMs);
+        var allEnded = Task.WhenAll(runningTasks.Select(x => x.Task));
+        await Task.WhenAny(allEnded, Task.Delay(settings.Value.ShutdownTimeoutMs));
+        if (allEnded.IsFaulted)
+            logger.LogDebug(allEnded.Exception, "Jobs failed while Cronograph stopped");
 
-        foreach (var stillRunningTask in runningTasks.Where(x => !x.Task.IsCompleted || !x.Task.IsCanceled || !x.Task.IsFaulted || !x.Task.IsCompletedSuccessfully))
+        foreach (var stillRunningTask in runningTasks)
         {
             if (stillRunningTask.Job.IsSingleton)
             {

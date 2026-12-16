@@ -7,7 +7,8 @@ namespace Cronograph.Tests.Unit.Cronograph;
 
 /// <summary>
 /// A store kept in memory that can be made unreachable, as a database is when it is down: while it is, every call
-/// throws, starting its lock included. It counts the looks for due jobs.
+/// throws, starting its lock included. It counts the looks for due jobs, and a job run stored once Cronograph stops is
+/// cancelled.
 /// </summary>
 public sealed class UnreachableStore : ICronographStore, ICronographLock
 {
@@ -70,7 +71,9 @@ public sealed class UnreachableStore : ICronographStore, ICronographLock
 
     public ILogger GetLogger(JobRun jobRun) => NullLogger.Instance;
 
-    public Task UpsertJobRun(JobRun jobRun, CancellationToken cancellationToken) => Task.CompletedTask;
+    // Cancelled as a database call is, so a job stopped mid-run ends cancelled.
+    public Task UpsertJobRun(JobRun jobRun, CancellationToken cancellationToken) =>
+        cancellationToken.IsCancellationRequested ? Task.FromCanceled(cancellationToken) : Task.CompletedTask;
 
     public Task AddLog(LogLine logLine) => Task.CompletedTask;
 
