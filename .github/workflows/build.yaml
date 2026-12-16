@@ -8,6 +8,9 @@ jobs:
   build:
 
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write  # required for NuGet trusted publishing (OIDC)
 
     steps:
     - uses: actions/checkout@v4
@@ -48,13 +51,18 @@ jobs:
         dotnet pack src/Cronograph.UI/Cronograph.UI.csproj -o packages --configuration Release --no-build --verbosity normal -p:PackageVersion=1.0.${{ github.run_number }}
         dotnet pack src/Cronograph.MongoDb/Cronograph.MongoDb.csproj -o packages --configuration Release --no-build --verbosity normal -p:PackageVersion=1.0.${{ github.run_number }}
         dotnet pack src/Cronograph.Postgres/Cronograph.Postgres.csproj -o packages --configuration Release --no-build --verbosity normal -p:PackageVersion=1.0.${{ github.run_number }}
+    - name: NuGet login (trusted publishing)
+      uses: NuGet/login@v1
+      id: login
+      with:
+        user: ${{ secrets.NUGET_USER }}
     - name: Push
       run: |
-       dotnet nuget push packages/Cronograph.1.0.${{ github.run_number }}.nupkg -k ${{ secrets.NUGET_APIKEY }} -s https://api.nuget.org/v3/index.json
-       dotnet nuget push packages/Cronograph.UI.1.0.${{ github.run_number }}.nupkg -k ${{ secrets.NUGET_APIKEY }} -s https://api.nuget.org/v3/index.json
-       dotnet nuget push packages/Cronograph.Shared.1.0.${{ github.run_number }}.nupkg -k ${{ secrets.NUGET_APIKEY }} -s https://api.nuget.org/v3/index.json
-       dotnet nuget push packages/Cronograph.MongoDb.1.0.${{ github.run_number }}.nupkg -k ${{ secrets.NUGET_APIKEY }} -s https://api.nuget.org/v3/index.json
-       dotnet nuget push packages/Cronograph.Postgres.1.0.${{ github.run_number }}.nupkg -k ${{ secrets.NUGET_APIKEY }} -s https://api.nuget.org/v3/index.json
+       dotnet nuget push packages/Cronograph.1.0.${{ github.run_number }}.nupkg -k ${{ steps.login.outputs.NUGET_API_KEY }} -s https://api.nuget.org/v3/index.json
+       dotnet nuget push packages/Cronograph.UI.1.0.${{ github.run_number }}.nupkg -k ${{ steps.login.outputs.NUGET_API_KEY }} -s https://api.nuget.org/v3/index.json
+       dotnet nuget push packages/Cronograph.Shared.1.0.${{ github.run_number }}.nupkg -k ${{ steps.login.outputs.NUGET_API_KEY }} -s https://api.nuget.org/v3/index.json
+       dotnet nuget push packages/Cronograph.MongoDb.1.0.${{ github.run_number }}.nupkg -k ${{ steps.login.outputs.NUGET_API_KEY }} -s https://api.nuget.org/v3/index.json
+       dotnet nuget push packages/Cronograph.Postgres.1.0.${{ github.run_number }}.nupkg -k ${{ steps.login.outputs.NUGET_API_KEY }} -s https://api.nuget.org/v3/index.json
 
 #        dotnet publish src/Cronograph.Client/Cronograph.Client.csproj --configuration Release --output src/blazor
 #        dotnet build src/Cronograph.Client/Cronograph.Client.csproj --configuration Release --output src/blazor
